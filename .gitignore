@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+server.js
+coverage/
+.vite/
+.cache/
+.DS_Store
+Thumbs.db
+*.log
+.env*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*firebase-adminsdk*.json
+/data/
