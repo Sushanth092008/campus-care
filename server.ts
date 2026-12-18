@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -33,7 +34,13 @@ interface AuthenticatedRequest extends Request {
   user?: UserProfile;
 }
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const IS_COMPILED_BUNDLE = path.basename(__filename) === 'server.mjs';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || IS_COMPILED_BUNDLE;
+
 const PORT = Number(process.env.PORT) || 3000;
+const HOST = '0.0.0.0';
 const DATA_DIR = process.env.CAMPUS_CARE_DATA_DIR?.trim()
   ? path.resolve(process.env.CAMPUS_CARE_DATA_DIR.trim())
   : path.resolve(process.cwd(), 'data');
@@ -209,6 +216,7 @@ async function startServer() {
   readDb();
 
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -672,7 +680,7 @@ async function startServer() {
   });
 
   // Vite dev middleware or static production build
-  if (process.env.NODE_ENV !== 'production') {
+  if (!IS_PRODUCTION) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -680,16 +688,55 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+    const cwdDist = path.resolve(process.cwd(), 'dist');
+    const distDir = fs.existsSync(path.join(cwdDist, 'index.html'))
+      ? cwdDist
+      : __dirname;
+    const indexHtmlPath = path.join(distDir, 'index.html');
+
+    if (!fs.existsSync(indexHtmlPath)) {
+      throw new Error(
+        `Production frontend build not found at ${indexHtmlPath}. Run "npm run build" first.`,
+      );
+    }
+
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(indexHtmlPath, (err) => {
+        if (err && !res.headersSent) {
+          res.status(500).send('Unable to load application.');
+        }
+      });
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Campus Care server running at http://localhost:${PORT}`);
+  // Global Express error handler
+  app.use(
+    (err: Error, _req: Request, res: Response, _next: NextFunction) => {
+      console.error('Unhandled server error:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Internal server error.' });
+      }
+    },
+  );
+
+  const server = app.listen(PORT, HOST, () => {
+    console.log(
+      `Campus Care server running at http://${HOST}:${PORT} (mode=${IS_PRODUCTION ? 'production' : 'development'})`,
+    );
+  });
+
+  // Render reverse-proxy compatibility: keep-alive & header timeouts >= 120s
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 120_000;
+
+  server.on('error', (err) => {
+    console.error('HTTP server error:', err);
+    process.exit(1);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Failed to start Campus Care server:', err);
+  process.exit(1);
+});
